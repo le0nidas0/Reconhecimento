@@ -3,57 +3,88 @@ import sqlite3
 import numpy as np
 from insightface.app import FaceAnalysis
 
-# Inicializa ArcFace + RetinaFace
-app = FaceAnalysis(name="buffalo_l")
-app.prepare(ctx_id=0)
 
-# Banco de dados
-conn = sqlite3.connect("database.db")
-cursor = conn.cursor()
+class FaceRegister:
+    def __init__(self, db_path="database.db"):
+        self.app = FaceAnalysis(name="buffalo_l")
+        self.app.prepare(ctx_id=0, det_size=(640, 640))
 
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS faces (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT,
-    embedding BLOB
-)
-""")
+        self.conn = sqlite3.connect(db_path)
+        self.cursor = self.conn.cursor()
 
-def save_embedding(name, embedding):
-    cursor.execute(
-        "INSERT INTO faces (name, embedding) VALUES (?, ?)",
-        (name, embedding.tobytes())
-    )
-    conn.commit()
+        self.cursor.execute("""
+        CREATE TABLE IF NOT EXISTS faces (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT,
+            embedding BLOB
+        )
+        """)
+        self.conn.commit()
 
-name = input("Digite o nome da pessoa: ")
+    def normalize(self, embedding):
+        """Normaliza o embedding para norma unitária (requisito ArcFace)."""
+        norm = np.linalg.norm(embedding)
+        if norm == 0:
+            return embedding
+        return embedding / norm
 
-cap = cv2.VideoCapture(0)
-count = 0
+    def save_embedding(self, name, embedding):
+        norm_emb = self.normalize(embedding)
+        self.cursor.execute(
+            "INSERT INTO faces (name, embedding) VALUES (?, ?)",
+            (name, norm_emb.tobytes())
+        )
+        self.conn.commit()
 
-print("Capturando rostos... Pressione Q para parar")
+    def run(self):
+        name = input("Digite o nome da pessoa: ").strip()
+        if not name:
+            print("Nome inválido.")
+            return
 
-while True:
-    ret, frame = cap.read()
-    if not ret:
-        break
+        cap = cv2.VideoCapture(0)
+        collected_embeddings = []
+        target = 30
 
-    faces = app.get(frame)
+        print(f"Capturando {target} rostos para '{name}'... Pressione Q para sair")
 
-    for face in faces:
-        emb = face.embedding
-        save_embedding(name, emb)
-        count += 1
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
 
-        box = face.bbox.astype(int)
-        cv2.rectangle(frame, (box[0], box[1]), (box[2], box[3]), (0,255,0), 2)
+            faces = self.app.get(frame)
 
-    cv2.imshow("Cadastro", frame)
+            for face in faces:
+                if len(collected_embeddings) < target:
+                    collected_embeddings.append(face.embedding)
 
-    if cv2.waitKey(1) & 0xFF == ord('q') or count >= 20:
-        break
+                box = face.bbox.astype(int)
+                cv2.rectangle(frame, (box[0], box[1]), (box[2], box[3]), (0, 255, 0), 2)
+                cv2.putText(
+                    frame,
+                    f"Capturado: {len(collected_embeddings)}/{target}",
+                    (box[0], box[1] - 10),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.7, (0, 255, 0), 2
+                )
 
-cap.release()
-cv2.destroyAllWindows()
+            cv2.imshow("Cadastro", frame)
 
-print(f"{count} rostos cadastrados!")
+            if cv2.waitKey(1) & 0xFF == ord('q') or len(collected_embeddings) >= target:
+                break
+
+        cap.release()
+        cv2.destroyAllWindows()
+
+        if collected_embeddings:
+
+            mean_embedding = np.mean(collected_embeddings, axis=0)
+            self.save_embedding(name, mean_embedding)
+            print(f"Cadastro concluído! Média de {len(collected_embeddings)} rostos salva para '{name}'.")
+        else:
+            print("Nenhum rosto capturado.")
+
+
+if __name__ == "__main__":
+    FaceRegister().run()

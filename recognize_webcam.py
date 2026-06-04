@@ -3,74 +3,106 @@ import sqlite3
 import numpy as np
 from insightface.app import FaceAnalysis
 
-# Inicializa modelo
-app = FaceAnalysis(name="buffalo_l")
-app.prepare(ctx_id=0)
 
-# Carregar banco
-conn = sqlite3.connect("database.db")
-cursor = conn.cursor()
+class FaceRecognizer:
+    def __init__(self, db_path="database.db", threshold=0.4):
+        self.app = FaceAnalysis(name="buffalo_l")
+        self.app.prepare(ctx_id=0, det_size=(640, 640))
 
-def load_faces():
-    cursor.execute("SELECT name, embedding FROM faces")
-    data = cursor.fetchall()
+        self.conn = sqlite3.connect(db_path)
+        self.cursor = self.conn.cursor()
 
-    names = []
-    embeddings = []
 
-    for name, emb in data:
-        names.append(name)
-        embeddings.append(np.frombuffer(emb, dtype=np.float32))
+        self.threshold = threshold
 
-    return names, embeddings
+    def normalize(self, embedding):
+        """Normaliza o embedding para norma unitária (requisito ArcFace)."""
+        norm = np.linalg.norm(embedding)
+        if norm == 0:
+            return embedding
+        return embedding / norm
 
-def distance(a, b):
-    return np.linalg.norm(a - b)
+    def cosine_distance(self, a, b):
+        """
+        Distância de cosseno entre dois embeddings JÁ normalizados.
+        Resultado: 0 = idênticos, 2 = completamente opostos.
+        Para embeddings normalizados: dist = 1 - dot(a, b)
+        """
+        return 1.0 - np.dot(a, b)
 
-def recognize(embedding, known_embeddings, known_names, threshold=1.0):
-    min_dist = float("inf")
-    identity = "Desconhecido"
+    def load_faces(self):
+        self.cursor.execute("SELECT name, embedding FROM faces")
+        data = self.cursor.fetchall()
 
-    for emb, name in zip(known_embeddings, known_names):
-        dist = distance(embedding, emb)
+        names = []
+        embeddings = []
 
-        if dist < min_dist:
-            min_dist = dist
-            identity = name
+        for name, emb_blob in data:
+            emb = np.frombuffer(emb_blob, dtype=np.float32).copy()
+            emb = self.normalize(emb)
+            names.append(name)
+            embeddings.append(emb)
 
-    if min_dist > threshold:
+        return names, embeddings
+
+    def recognize(self, embedding, known_embeddings, known_names):
+        if not known_embeddings:
+            return "Desconhecido", float("inf")
+
+        embedding = self.normalize(embedding)
+
+        min_dist = float("inf")
         identity = "Desconhecido"
 
-    return identity, min_dist
+        for emb, name in zip(known_embeddings, known_names):
+            dist = self.cosine_distance(embedding, emb)
 
+            if dist < min_dist:
+                min_dist = dist
+                identity = name
 
-names, embeddings = load_faces()
+        if min_dist > self.threshold:
+            identity = "Desconhecido"
 
-cap = cv2.VideoCapture(0)
+        return identity, min_dist
 
-while True:
-    ret, frame = cap.read()
-    if not ret:
-        break
+    def run(self):
+        cap = cv2.VideoCapture(0)
+        print("Iniciando reconhecimento... Pressione Q para sair")
 
-    faces = app.get(frame)
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                break
 
-    for face in faces:
-        emb = face.embedding
-        name, dist = recognize(emb, embeddings, names)
+            names, embeddings = self.load_faces()
 
-        box = face.bbox.astype(int)
+            faces = self.app.get(frame)
 
-        cv2.rectangle(frame, (box[0], box[1]), (box[2], box[3]), (0,255,0), 2)
-        cv2.putText(frame, f"{name} ({dist:.2f})",
-                    (box[0], box[1]-10),
+            for face in faces:
+                emb = face.embedding
+                name, dist = self.recognize(emb, embeddings, names)
+
+                box = face.bbox.astype(int)
+                color = (0, 255, 0) if name != "Desconhecido" else (0, 0, 255)
+
+                cv2.rectangle(frame, (box[0], box[1]), (box[2], box[3]), color, 2)
+                cv2.putText(
+                    frame,
+                    f"{name} ({dist:.3f})",
+                    (box[0], box[1] - 10),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7, (0,255,0), 2)
+                    0.7, color, 2
+                )
 
-    cv2.imshow("Reconhecimento ArcFace", frame)
+            cv2.imshow("Reconhecimento ArcFace", frame)
 
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
+            if cv2.waitKey(1) & 0xFF == ord('q'):
+                break
 
-cap.release()
-cv2.destroyAllWindows()
+        cap.release()
+        cv2.destroyAllWindows()
+
+
+if __name__ == "__main__":
+    FaceRecognizer(threshold=0.4).run()
